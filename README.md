@@ -441,8 +441,11 @@ it only reduces access, so it asks for no confirmation. `--json` prints `ok`,
 `app_id`, `state`, `sole_publisher`, `ready`, `restarting`, `capabilities`,
 `pending_capabilities`, `confirmed_at`, `message` and `approval_url`.
 
-Both commands use your `bl auth login` session, with the same Kgoose settings as
-`bl apps community list`, and need no `--base-url`. Exit codes follow the other `bl`
+On a BuilderLab Blox workstation, both commands use the workstation's user identity
+through the configured `BL_TOOLS_BASE_URL` proxy, without a local login or organization
+configuration. The proxy defaults to Kgoose's internal `/cash-app/goose` prefix;
+`--kgoose-service-path` or `KGOOSE_SERVICE_PATH` can override it. Elsewhere the commands
+use your `bl auth login` session. Neither needs `--base-url`. Exit codes follow the other `bl`
 commands: 3 when you need to log in, 4 when you are not the app's owner, 5 for a
 network or server failure, and 1 for refusals such as `background_disabled` (not
 available in this environment), `other_publishers` or an unsupported runtime. Each
