@@ -35,7 +35,10 @@ use super::runner;
 #[cfg(test)]
 use super::skills_api::failure_info;
 use super::skills_api::{exit_codes, failure, failure_trace_id, with_failure_trace_id, CliFailure};
-use super::skills_config::{kgoose_service_url, SkillsConfig};
+use super::skills_config::{
+    kgoose_service_url, normalize_kgoose_service_path, read_optional_env, SkillsConfig,
+    DEFAULT_KGOOSE_SERVICE_PATH, KGOOSE_SERVICE_PATH_ENV_VAR,
+};
 use super::static_site::{package_static_dir, NotFoundHandling};
 
 const APPS_BASE_URL_ENV_VAR: &str = "BL_APPS_CONTROL_PLANE_URL";
@@ -894,7 +897,20 @@ fn dispatch(config: &SkillsConfig, matches: &ArgMatches) -> Result<()> {
         Some(("debug", debug_matches)) => run_debug(config, debug_matches),
         Some(("access", access_matches)) => run_access(config, access_matches),
         Some(("community", community_matches)) => run_community(config, community_matches),
-        Some(("background", background_matches)) => run_background(config, background_matches),
+        Some(("background", background_matches)) => {
+            let mut config = config.clone();
+            if workstation_background {
+                // The workstation proxy calls Kgoose directly, bypassing the public BFF prefix.
+                config.kgoose_service_path = matches
+                    .get_one::<String>("kgoose-service-path")
+                    .cloned()
+                    .or(read_optional_env(KGOOSE_SERVICE_PATH_ENV_VAR)?)
+                    .map(|path| normalize_kgoose_service_path(&path))
+                    .transpose()?
+                    .unwrap_or_else(|| DEFAULT_KGOOSE_SERVICE_PATH.to_string());
+            }
+            run_background(&config, background_matches)
+        }
         Some(("visibility", visibility_matches)) => run_visibility(config, visibility_matches),
         Some(("publishers", publishers_matches)) => run_publishers(config, publishers_matches),
         _ => anyhow::bail!("expected an apps subcommand"),
@@ -5220,6 +5236,7 @@ mod tests {
         command.env_remove("BL_APPS_MANAGEMENT_BASE_URL");
         command.env_remove(APPS_COMMUNITY_SHARING_ENV_VAR);
         command.env_remove("BL_TOOLS_BASE_URL");
+        command.env_remove(KGOOSE_SERVICE_PATH_ENV_VAR);
         command.env_remove("TRACEPARENT");
         command
     }
@@ -11948,7 +11965,6 @@ mod tests {
                 ))]);
                 let control_plane = ProcessServer::start(vec![]);
                 let mut args = vec!["apps", "background", action, "my-app"];
-                args.extend(["--kgoose-service-path", "cash-app/goose"]);
                 if json_output {
                     args.push("--json");
                 }
@@ -12008,6 +12024,40 @@ mod tests {
         assert!(!error.to_string().contains("bl auth login"));
         assert_eq!(kgoose.finish().len(), 1);
         assert!(control_plane.finish().is_empty());
+    }
+
+    #[test]
+    fn bl_apps_background_workstation_service_path_honors_environment_and_flag() {
+        for flag_override in [false, true] {
+            let kgoose = ProcessServer::start(vec![ProcessResponse::json(background_body(
+                "not_granted",
+                json!({}),
+            ))]);
+            let control_plane = ProcessServer::start(vec![]);
+            let mut args = vec!["apps", "background", "status", "demo", "--json"];
+            if flag_override {
+                args.extend(["--kgoose-service-path", "flag/goose"]);
+            }
+            let output = process_command(&kgoose, &control_plane, &args, "apps-e2e-only.unused")
+                .env("BL_APPS_E2E_PROXY", "true")
+                .env("BL_TOOLS_BASE_URL", &kgoose.base_url)
+                .env(KGOOSE_SERVICE_PATH_ENV_VAR, "env/goose")
+                .output()
+                .expect("run workstation background process");
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let requests = kgoose.finish();
+            assert_eq!(requests.len(), 1);
+            let prefix = if flag_override { "flag" } else { "env" };
+            assert_eq!(
+                requests[0].path,
+                format!("/{prefix}/goose/v1/hosted-apps/demo/background-access")
+            );
+            assert!(control_plane.finish().is_empty());
+        }
     }
 
     #[test]

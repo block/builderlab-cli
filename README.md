@@ -443,8 +443,9 @@ it only reduces access, so it asks for no confirmation. `--json` prints `ok`,
 
 On a BuilderLab Blox workstation, both commands use the workstation's user identity
 through the configured `BL_TOOLS_BASE_URL` proxy, without a local login or organization
-configuration. Elsewhere they use your `bl auth login` session. Both use the Kgoose
-service path settings and need no `--base-url`. Exit codes follow the other `bl`
+configuration. The proxy defaults to Kgoose's internal `/cash-app/goose` prefix;
+`--kgoose-service-path` or `KGOOSE_SERVICE_PATH` can override it. Elsewhere the commands
+use your `bl auth login` session. Neither needs `--base-url`. Exit codes follow the other `bl`
 commands: 3 when you need to log in, 4 when you are not the app's owner, 5 for a
 network or server failure, and 1 for refusals such as `background_disabled` (not
 available in this environment), `other_publishers` or an unsupported runtime. Each
