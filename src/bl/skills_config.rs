@@ -155,7 +155,12 @@ impl SkillsConfig {
         );
         let preferences_path = default_preferences_path(&bl_home);
         let preferences = read_preferences_file(&preferences_path)?;
-        let org = resolve_default_org(preferences.org.clone(), local_dev)?;
+        // Config commands must remain available to repair a bad distribution default.
+        let org = if org_routing {
+            resolve_default_org(preferences.org.clone(), local_dev)?
+        } else {
+            preferences.org.clone()
+        };
         let kgoose_base_url = if org_routing {
             resolve_org_kgoose_base_url(
                 &raw_kgoose_base_url,
@@ -228,7 +233,15 @@ pub fn resolve_default_org(stored: Option<String>, local_dev: bool) -> Result<Op
         return Ok(stored);
     }
     read_optional_env(BL_DEFAULT_ORG_ENV_VAR)?
-        .map(|value| normalize_org(&value))
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(|value| {
+            normalize_org(&value).with_context(|| {
+                format!(
+                    "invalid {BL_DEFAULT_ORG_ENV_VAR}; unset it or run `bl config set org <org>`"
+                )
+            })
+        })
         .transpose()
 }
 

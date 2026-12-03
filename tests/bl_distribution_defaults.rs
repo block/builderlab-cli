@@ -75,8 +75,69 @@ fn invalid_distribution_default_fails_without_writing_preferences() {
         .output()
         .unwrap();
     assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("org must contain"));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("org must contain"));
+    assert!(stderr.contains("BL_DEFAULT_ORG"));
+    assert!(stderr.contains("bl config set org"));
     assert!(!home.path().join(".bl/config.yaml").exists());
+}
+
+#[test]
+fn blank_distribution_default_behaves_like_unset() {
+    for value in ["", "  \t "] {
+        let home = TempDir::new().unwrap();
+        let output = command(&home)
+            .env("BL_DEFAULT_ORG", value)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(3));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("org_required"));
+        assert!(!home.path().join(".bl/config.yaml").exists());
+    }
+}
+
+#[test]
+fn config_commands_can_recover_from_invalid_distribution_default() {
+    let home = TempDir::new().unwrap();
+    let mut config = Command::new(env!("CARGO_BIN_EXE_bl"));
+    config
+        .env_clear()
+        .env("HOME", home.path())
+        .env("BL_HOME", home.path().join(".bl"))
+        .env("BL_DEFAULT_ORG", "invalid org!");
+    assert!(config
+        .args(["config", "path"])
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    let mut set = Command::new(env!("CARGO_BIN_EXE_bl"));
+    let output = set
+        .env_clear()
+        .env("HOME", home.path())
+        .env("BL_HOME", home.path().join(".bl"))
+        .env("BL_DEFAULT_ORG", "invalid org!")
+        .args(["config", "set", "org", "chosen"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        json(
+            &command(&home)
+                .env("BL_DEFAULT_ORG", "invalid org!")
+                .output()
+                .unwrap()
+        )["kgoose_base_url"],
+        "https://chosen.builderlab.xyz"
+    );
+    assert!(std::fs::read_to_string(home.path().join(".bl/config.yaml"))
+        .unwrap()
+        .contains("org: chosen"));
 }
 
 #[test]
