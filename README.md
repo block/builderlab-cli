@@ -309,6 +309,7 @@ The most useful configuration options are:
 | Variable | Purpose |
 | --- | --- |
 | `BL_HOME` | Override the BuilderLab state directory. |
+| `BL_DEFAULT_ORG` | Distribution-provided organization fallback when no user `org` preference exists; ignored by `--local-dev`. Does not write preferences or change the `agent-tools` command. |
 | `BL_SKILLS_HOME` | Override the installed skills directory. |
 | `BL_SKILLS_CONFIG` | Select an explicit skills configuration file. |
 | `BL_SKILLS_PROFILE` | Select a skills configuration profile. |

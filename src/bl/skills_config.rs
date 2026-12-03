@@ -22,10 +22,13 @@ use serde::{Deserialize, Serialize};
 use crate::kgoose::DEFAULT_KGOOSE_BASE_URL;
 
 use super::display::Style;
-use super::org_routing::resolve_org_kgoose_base_url;
+use super::org_routing::{normalize_org, resolve_org_kgoose_base_url};
 use super::skills_models::SkillsPreferences;
 
 pub const KGOOSE_BASE_URL_ENV_VAR: &str = "KGOOSE_BASE_URL";
+/// Optional organization fallback supplied by a managed CLI distribution.
+/// Stored user preferences always win; this never writes configuration.
+pub const BL_DEFAULT_ORG_ENV_VAR: &str = "BL_DEFAULT_ORG";
 pub const LOCAL_DEV_CONFIG_FILE_NAME: &str = "bl-local-dev-config.yaml";
 pub const BL_SKILLS_HOME_ENV_VAR: &str = "BL_SKILLS_HOME";
 pub const BL_SKILLS_PACKAGES_DIR_ENV_VAR: &str = "BL_SKILLS_PACKAGES_DIR";
@@ -152,7 +155,7 @@ impl SkillsConfig {
         );
         let preferences_path = default_preferences_path(&bl_home);
         let preferences = read_preferences_file(&preferences_path)?;
-        let org = preferences.org.clone();
+        let org = resolve_default_org(preferences.org.clone(), local_dev)?;
         let kgoose_base_url = if org_routing {
             resolve_org_kgoose_base_url(
                 &raw_kgoose_base_url,
@@ -217,6 +220,16 @@ impl SkillsConfig {
     pub fn write_preferences(&self, preferences: &SkillsPreferences) -> Result<()> {
         builderlab_auth::config::write_preferences_file(&self.preferences_path(), preferences)
     }
+}
+
+/// Resolve an optional distribution fallback without changing user preferences.
+pub fn resolve_default_org(stored: Option<String>, local_dev: bool) -> Result<Option<String>> {
+    if stored.is_some() || local_dev {
+        return Ok(stored);
+    }
+    read_optional_env(BL_DEFAULT_ORG_ENV_VAR)?
+        .map(|value| normalize_org(&value))
+        .transpose()
 }
 
 pub fn resolve_skills_profile_context(
