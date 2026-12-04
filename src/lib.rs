@@ -30,8 +30,8 @@ use crate::bl::auth_storage::stored_session_credential_header_value_for_kgoose_b
 use crate::bl::org_routing::resolve_org_kgoose_base_url;
 use crate::bl::skills_config::{
     default_bl_home, default_preferences_path, normalize_kgoose_service_path, read_optional_env,
-    read_preferences_file, resolve_skills_profile_context, SkillsProfileResolveOptions,
-    BL_HOME_ENV_VAR, DEFAULT_KGOOSE_SERVICE_PATH,
+    read_preferences_file, resolve_default_org, resolve_skills_profile_context,
+    SkillsProfileResolveOptions, BL_HOME_ENV_VAR, DEFAULT_KGOOSE_SERVICE_PATH,
 };
 use crate::catalog::{load_extensions_catalog, write_extensions_catalog};
 use crate::kgoose::{CallToolResponse, HttpKgooseClient, KgooseClient, KgooseConfig};
@@ -366,10 +366,8 @@ fn apply_builderlab_mode_if_needed(config: &mut KgooseConfig, builderlab_mode: b
         .map(std::path::PathBuf::from)
         .unwrap_or_else(default_bl_home);
     let preferences = read_preferences_file(&default_preferences_path(&bl_home))?;
-    let org = preferences
-        .org
-        .as_deref()
-        .ok_or_else(bl_org_required_error)?;
+    let org = resolve_default_org(preferences.org, false)?;
+    let org = org.as_deref().ok_or_else(bl_org_required_error)?;
     config.base_url =
         resolve_org_kgoose_base_url(&config.base_url, Some(org), false, &config.service_path)?;
     config.session_credential =
