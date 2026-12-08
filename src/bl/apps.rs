@@ -603,8 +603,9 @@ pub fn command() -> Command {
                      publishers can deploy, roll back, and inspect the app. Only the original owner \
                      may manage publishers, access, sharing, and deletion. In workspace-scoped \
                      installations, a publisher can only publish while acting in the app's \
-                     workspace. Ask each intended publisher to copy the exact caller value from \
-                     `bl apps list --json`. Publisher sharing is an installation setting: it is \
+                     workspace. Name a publisher by their Apps Platform user subject or by their \
+                     Buzz key (an npub or the 64-character hex pubkey); Apps Platform stores the \
+                     subject it resolves. Publisher sharing is an installation setting: it is \
                      enabled in bb-block but not in bb-public, where only the owner can publish \
                      and these commands report `publishers_unsupported`.",
                 )
@@ -764,20 +765,25 @@ fn background_command(action: &'static str) -> Command {
 }
 
 fn publisher_action_command(action: &'static str) -> Command {
-    let (about, long_about) = if action == "add" {
+    let (about, long_about, publisher_help) = if action == "add" {
         (
             "Approve a publisher to deploy, roll back, and inspect an app",
             "Add one approved publisher. Publishers can deploy, roll back, and inspect the app; \
              only the original owner may manage publishers, access, sharing, and deletion. In \
              workspace-scoped installations, a publisher can only publish while acting in the \
-             app's workspace. Ask the intended publisher to copy the exact caller value from \
-             `bl apps list --json`.",
+             app's workspace. Pass the publisher's Apps Platform user subject (their `caller` \
+             from `bl apps list --json`), or their Buzz key: an npub or the 64-character \
+             lowercase hex pubkey. Apps Platform resolves a Buzz key and stores the person's \
+             subject.",
+            "Apps Platform user subject, npub, or 64-character lowercase hex Buzz pubkey",
         )
     } else {
         (
             "Remove an approved publisher from an app",
             "Remove one approved publisher. Only the original owner may manage publishers. Pass \
-             the exact subject listed in `approved_publishers` from `bl apps publishers list`.",
+             the exact subject listed in `approved_publishers` from `bl apps publishers list`; a \
+             Buzz key added earlier was stored as that subject.",
+            "Exact case-sensitive subject from `approved_publishers` in `bl apps publishers list`",
         )
     };
     control_plane_args(
@@ -796,10 +802,7 @@ fn publisher_action_command(action: &'static str) -> Command {
                     .value_name("IDENTITY")
                     .required(true)
                     .value_parser(clap::builder::NonEmptyStringValueParser::new())
-                    .help(
-                        "Exact case-sensitive Apps Platform user subject (for example, auth0|...); \
-                         ask the publisher to copy `caller` from `bl apps list --json`",
-                    ),
+                    .help(publisher_help),
             )
             .arg(
                 Arg::new("environment")
@@ -5604,6 +5607,7 @@ mod tests {
             assert!(!text.contains("auth0|"), "{action}: {text}");
         }
         assert!(help(&["viewers", "add"]).contains("npub"));
+        assert!(help(&["publishers", "add"]).contains("npub"));
         assert!(help(&["community", "grant"]).contains("bl apps community list"));
         for gone in [
             "people you add",
