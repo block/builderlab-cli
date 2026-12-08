@@ -603,11 +603,12 @@ pub fn command() -> Command {
                      publishers can deploy, roll back, and inspect the app. Only the original owner \
                      may manage publishers, access, sharing, and deletion. In workspace-scoped \
                      installations, a publisher can only publish while acting in the app's \
-                     workspace. Name a publisher by their Apps Platform user subject or by their \
-                     Buzz key (an npub or the 64-character hex pubkey); Apps Platform stores the \
-                     subject it resolves. Publisher sharing is an installation setting: it is \
-                     enabled in bb-block but not in bb-public, where only the owner can publish \
-                     and these commands report `publishers_unsupported`.",
+                     workspace. Name a publisher by their Apps Platform user subject (their \
+                     `caller` in `bl apps list --json`) or by their Buzz key (an npub or the \
+                     64-character hex pubkey); Apps Platform stores the subject it resolves. \
+                     Publisher sharing is an installation setting: it is enabled in bb-block but \
+                     not in bb-public, where only the owner can publish and these commands report \
+                     `publishers_unsupported`.",
                 )
                 .subcommand_required(true)
                 .arg_required_else_help(true)
@@ -775,7 +776,8 @@ fn publisher_action_command(action: &'static str) -> Command {
              from `bl apps list --json`), or their Buzz key: an npub or the 64-character \
              lowercase hex pubkey. Apps Platform resolves a Buzz key and stores the person's \
              subject.",
-            "Apps Platform user subject, npub, or 64-character lowercase hex Buzz pubkey",
+            "Case-sensitive Apps Platform user subject (`caller` in `bl apps list --json`), \
+             npub, or 64-character lowercase hex Buzz pubkey",
         )
     } else {
         (

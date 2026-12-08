@@ -4115,8 +4115,12 @@ fn bl_apps_publishers_help_explains_roles_and_exact_subjects() {
         for expected in [
             "<APP_ID>",
             "--publisher <IDENTITY>",
-            "case-sensitive",
-            "bl apps list --json",
+            "ase-sensitive",
+            if action == "add" {
+                "bl apps list --json"
+            } else {
+                "bl apps publishers list"
+            },
             "--environment <ENVIRONMENT>",
             "--base-url <URL>",
         ] {
