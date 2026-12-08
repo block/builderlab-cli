@@ -439,7 +439,7 @@ pub fn command() -> Command {
                     "Read the access policy behind `bl apps get`, as Apps Platform stores it. \
                      Visibility `organization` means everyone in the app's workspace and \
                      `restricted` means private. To change who can open an app, use \
-                     `bl apps visibility` or `bl apps community`. Approved publishers may read \
+                     `bl apps visibility`, `bl apps viewers`, or `bl apps community`. Approved publishers may read \
                      access settings.",
                 )
                 .subcommand_required(true)
@@ -570,8 +570,8 @@ pub fn command() -> Command {
                 .about("Switch an app between its workspace and private audiences")
                 .long_about(
                     "Choose who can open an app. `workspace` lets everyone in the app's workspace \
-                     open it. `private` limits it to you and its publishers. Buzz communities you \
-                     shared it with keep access either way, so switching back and forth loses \
+                     open it. `private` limits it to you, its publishers, and anyone you add with \
+                     `bl apps viewers add`. Buzz communities you shared it with keep access either way, so switching back and forth loses \
                      nothing. Only the app's owner may change this. Prints who can open the app \
                      afterwards.",
                 )
@@ -603,10 +603,12 @@ pub fn command() -> Command {
                      publishers can deploy, roll back, and inspect the app. Only the original owner \
                      may manage publishers, access, sharing, and deletion. In workspace-scoped \
                      installations, a publisher can only publish while acting in the app's \
-                     workspace. Ask each intended publisher to copy the exact caller value from \
-                     `bl apps list --json`. Publisher sharing is an installation setting: it is \
-                     enabled in bb-block but not in bb-public, where only the owner can publish \
-                     and these commands report `publishers_unsupported`.",
+                     workspace. Name a publisher by their Apps Platform user subject (their \
+                     `caller` in `bl apps list --json`) or by their Buzz key (an npub or the \
+                     64-character hex pubkey); Apps Platform stores the subject it resolves. \
+                     Publisher sharing is an installation setting: it is enabled in bb-block but \
+                     not in bb-public, where only the owner can publish and these commands report \
+                     `publishers_unsupported`.",
                 )
                 .subcommand_required(true)
                 .arg_required_else_help(true)
@@ -629,6 +631,23 @@ pub fn command() -> Command {
                 ))
                 .subcommand(publisher_action_command("add"))
                 .subcommand(publisher_action_command("remove")),
+        )
+        .subcommand(
+            Command::new("viewers")
+                .about("Add or remove individual people who can open a private app")
+                .long_about(
+                    "Add or remove one approved viewer at a time without touching anyone else's \
+                     access. While an app is private, approved viewers can open it alongside you \
+                     and its publishers. Name a person by their Apps Platform user subject or by \
+                     their Buzz key (an npub or the 64-character hex pubkey); Apps Platform stores \
+                     the subject it resolves. Only the app's owner may manage viewers. See who \
+                     can open the app with `bl apps access get`.",
+                )
+                .subcommand_required(true)
+                .arg_required_else_help(true)
+                .disable_help_subcommand(true)
+                .subcommand(viewer_action_command("add"))
+                .subcommand(viewer_action_command("remove")),
         )
 }
 
@@ -747,20 +766,26 @@ fn background_command(action: &'static str) -> Command {
 }
 
 fn publisher_action_command(action: &'static str) -> Command {
-    let (about, long_about) = if action == "add" {
+    let (about, long_about, publisher_help) = if action == "add" {
         (
             "Approve a publisher to deploy, roll back, and inspect an app",
             "Add one approved publisher. Publishers can deploy, roll back, and inspect the app; \
              only the original owner may manage publishers, access, sharing, and deletion. In \
              workspace-scoped installations, a publisher can only publish while acting in the \
-             app's workspace. Ask the intended publisher to copy the exact caller value from \
-             `bl apps list --json`.",
+             app's workspace. Pass the publisher's Apps Platform user subject (their `caller` \
+             from `bl apps list --json`), or their Buzz key: an npub or the 64-character \
+             lowercase hex pubkey. Apps Platform resolves a Buzz key and stores the person's \
+             subject.",
+            "Case-sensitive Apps Platform user subject (`caller` in `bl apps list --json`), \
+             npub, or 64-character lowercase hex Buzz pubkey",
         )
     } else {
         (
             "Remove an approved publisher from an app",
             "Remove one approved publisher. Only the original owner may manage publishers. Pass \
-             the exact subject listed in `approved_publishers` from `bl apps publishers list`.",
+             the exact subject listed in `approved_publishers` from `bl apps publishers list`; a \
+             Buzz key added earlier was stored as that subject.",
+            "Exact case-sensitive subject from `approved_publishers` in `bl apps publishers list`",
         )
     };
     control_plane_args(
@@ -779,10 +804,53 @@ fn publisher_action_command(action: &'static str) -> Command {
                     .value_name("IDENTITY")
                     .required(true)
                     .value_parser(clap::builder::NonEmptyStringValueParser::new())
-                    .help(
-                        "Exact case-sensitive Apps Platform user subject (for example, auth0|...); \
-                         ask the publisher to copy `caller` from `bl apps list --json`",
-                    ),
+                    .help(publisher_help),
+            )
+            .arg(
+                Arg::new("environment")
+                    .long("environment")
+                    .value_name("ENVIRONMENT")
+                    .help("Optional Compose environment override"),
+            ),
+    )
+}
+
+fn viewer_action_command(action: &'static str) -> Command {
+    let (about, long_about, viewer_help) = if action == "add" {
+        (
+            "Let one more person open a private app",
+            "Add one approved viewer and keep every existing viewer. Pass the person's Apps \
+             Platform user subject, or their Buzz key: an npub or the 64-character lowercase hex \
+             pubkey. Apps Platform resolves a Buzz key and stores the person's subject. Adding \
+             someone already approved changes nothing. Only the app's owner may add viewers.",
+            "Apps Platform user subject, npub, or 64-character lowercase hex Buzz pubkey",
+        )
+    } else {
+        (
+            "Remove one approved viewer from an app",
+            "Remove one approved viewer and keep everyone else. Pass the exact subject listed in \
+             `viewers` from `bl apps access get`; a Buzz key added earlier was stored as that \
+             subject. Only the app's owner may remove viewers.",
+            "Exact case-sensitive subject from `viewers` in `bl apps access get`",
+        )
+    };
+    control_plane_args(
+        Command::new(action)
+            .about(about)
+            .long_about(long_about)
+            .arg(
+                Arg::new("app-id")
+                    .value_name("APP_ID")
+                    .required(true)
+                    .help("App identifier returned by `bl apps list` or `bl apps create`"),
+            )
+            .arg(
+                Arg::new("viewer")
+                    .long("viewer")
+                    .value_name("IDENTITY")
+                    .required(true)
+                    .value_parser(clap::builder::NonEmptyStringValueParser::new())
+                    .help(viewer_help),
             )
             .arg(
                 Arg::new("environment")
@@ -945,6 +1013,7 @@ fn dispatch(config: &SkillsConfig, matches: &ArgMatches) -> Result<()> {
         }
         Some(("visibility", visibility_matches)) => run_visibility(config, visibility_matches),
         Some(("publishers", publishers_matches)) => run_publishers(config, publishers_matches),
+        Some(("viewers", viewers_matches)) => run_viewers(config, viewers_matches),
         _ => anyhow::bail!("expected an apps subcommand"),
     }
 }
@@ -3267,6 +3336,25 @@ fn run_access(config: &SkillsConfig, matches: &ArgMatches) -> Result<()> {
     }
 }
 
+fn run_viewers(config: &SkillsConfig, matches: &ArgMatches) -> Result<()> {
+    let (action, action_matches) = matches
+        .subcommand()
+        .context("expected viewers add or remove")?;
+    let request = ViewerRequest {
+        viewer: action_matches
+            .get_one::<String>("viewer")
+            .context("expected viewer")?,
+        environment: action_matches
+            .get_one::<String>("environment")
+            .map(String::as_str),
+    };
+    let app_id = action_matches
+        .get_one::<String>("app-id")
+        .context("expected app id")?;
+    let (client, credential) = control_plane_context(config, action_matches)?;
+    print_json(&client.update_viewers(&credential, app_id, action, &request)?)
+}
+
 fn run_publishers(config: &SkillsConfig, matches: &ArgMatches) -> Result<()> {
     let (action, action_matches) = matches
         .subcommand()
@@ -3475,6 +3563,13 @@ struct VisibilityRequest<'a> {
 struct AccessRequest<'a> {
     visibility: &'a str,
     viewers: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    environment: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct ViewerRequest<'a> {
+    viewer: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     environment: Option<&'a str>,
 }
@@ -4061,12 +4156,34 @@ impl ControlPlaneClient {
         action: &str,
         request: &PublisherRequest<'_>,
     ) -> Result<Value> {
-        let url = self.app_resource_url(app_id, "publishers", &[])?;
+        self.update_app_people(credential, app_id, "publishers", action, request)
+    }
+
+    fn update_viewers(
+        &self,
+        credential: &ComposeSessionCredential,
+        app_id: &str,
+        action: &str,
+        request: &ViewerRequest<'_>,
+    ) -> Result<Value> {
+        self.update_app_people(credential, app_id, "viewers", action, request)
+    }
+
+    /// Add (POST) or remove (DELETE) one person in an app's publisher or viewer list.
+    fn update_app_people(
+        &self,
+        credential: &ComposeSessionCredential,
+        app_id: &str,
+        resource: &str,
+        action: &str,
+        request: &impl Serialize,
+    ) -> Result<Value> {
+        let url = self.app_resource_url(app_id, resource, &[])?;
         let path = request_path(&url);
         let method = match action {
             "add" => "POST",
             "remove" => "DELETE",
-            _ => anyhow::bail!("unsupported publisher action"),
+            _ => anyhow::bail!("unsupported {resource} action"),
         };
         self.authorized_json_request(credential, method, &path, |authorization| {
             let builder = if method == "POST" {
@@ -4077,7 +4194,7 @@ impl ControlPlaneClient {
             self.standard_request(builder, authorization)
                 .json(request)
                 .build()
-                .context("build Apps Platform publisher update request")
+                .with_context(|| format!("build Apps Platform {resource} update request"))
         })
     }
 
@@ -5448,7 +5565,7 @@ mod tests {
     }
 
     #[test]
-    fn sharing_help_uses_workspace_and_private_and_hides_individual_viewers() {
+    fn sharing_help_offers_additive_viewers_and_hides_the_full_list_replace() {
         let mut apps = command();
         assert!(apps.find_subcommand("handoff").unwrap().is_hide_set());
         let access = apps.find_subcommand("access").unwrap();
@@ -5484,6 +5601,15 @@ mod tests {
             }
         }
         assert!(help(&["visibility"]).contains("`private` for only you"));
+        assert!(help(&["visibility"]).contains("bl apps viewers add"));
+        assert!(help(&["access"]).contains("bl apps viewers"));
+        for action in ["add", "remove"] {
+            let text = help(&["viewers", action]);
+            assert!(text.contains("keep"), "{action}: {text}");
+            assert!(!text.contains("auth0|"), "{action}: {text}");
+        }
+        assert!(help(&["viewers", "add"]).contains("npub"));
+        assert!(help(&["publishers", "add"]).contains("npub"));
         assert!(help(&["community", "grant"]).contains("bl apps community list"));
         for gone in [
             "people you add",
@@ -14279,6 +14405,133 @@ mod tests {
         }
 
         server_thread.join().expect("join control-plane server");
+    }
+
+    #[test]
+    fn bl_apps_viewers_process_adds_by_buzz_key_and_removes_by_subject() {
+        let credential = "apps-e2e-only.viewers.session+credential";
+        let hex = "ab".repeat(32);
+        let added = json!({
+            "ok": true,
+            "app_id": "merchant/lookup app",
+            "visibility": "restricted",
+            "viewers": ["user-alice", "user-bob"]
+        });
+        let removed = json!({
+            "ok": true,
+            "app_id": "merchant/lookup app",
+            "visibility": "restricted",
+            "viewers": ["user-bob"]
+        });
+        let auth_server =
+            ProcessServer::start(vec![process_auth_response(), process_auth_response()]);
+        let control_plane = ProcessServer::start(vec![
+            ProcessResponse::json(added.clone()),
+            ProcessResponse::json(removed.clone()),
+        ]);
+        for (args, expected) in [
+            (
+                vec![
+                    "apps",
+                    "viewers",
+                    "add",
+                    "merchant/lookup app",
+                    "--viewer",
+                    hex.as_str(),
+                    "--environment",
+                    "staging/west",
+                ],
+                &added,
+            ),
+            (
+                vec![
+                    "apps",
+                    "viewers",
+                    "remove",
+                    "merchant/lookup app",
+                    "--viewer",
+                    "user-alice",
+                ],
+                &removed,
+            ),
+        ] {
+            let mut args = args;
+            args.extend([
+                "--base-url",
+                APPROVED_TEST_BASE_URL,
+                "--client-version",
+                "0.2.0",
+                "--json",
+            ]);
+            let output = process_command(&auth_server, &control_plane, &args, credential)
+                .output()
+                .expect("run Apps viewers process command");
+            assert!(
+                output.status.success(),
+                "stderr was: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(
+                &serde_json::from_str::<Value>(&process_stdout(&output))
+                    .expect("parse viewers process output"),
+                expected
+            );
+        }
+        for request in &auth_server.finish() {
+            assert_process_auth(request, credential);
+        }
+        let requests = control_plane.finish();
+        assert_eq!(requests.len(), 2);
+        assert_process_control_plane(
+            &requests[0],
+            "POST",
+            "/v1/agent/apps/merchant%2Flookup%20app/viewers",
+            credential,
+        );
+        assert_eq!(
+            requests[0].body,
+            json!({"viewer": hex, "environment": "staging/west"})
+        );
+        assert_process_control_plane(
+            &requests[1],
+            "DELETE",
+            "/v1/agent/apps/merchant%2Flookup%20app/viewers",
+            credential,
+        );
+        assert_eq!(requests[1].body, json!({"viewer": "user-alice"}));
+    }
+
+    #[test]
+    fn viewer_mutations_require_a_nonempty_viewer_before_auth_or_network() {
+        for action in ["add", "remove"] {
+            let missing = command()
+                .try_get_matches_from([
+                    "apps",
+                    "viewers",
+                    action,
+                    "app",
+                    "--base-url",
+                    APPROVED_TEST_BASE_URL,
+                ])
+                .expect_err("require --viewer");
+            assert_eq!(
+                missing.kind(),
+                clap::error::ErrorKind::MissingRequiredArgument
+            );
+            let empty = command()
+                .try_get_matches_from([
+                    "apps",
+                    "viewers",
+                    action,
+                    "app",
+                    "--viewer",
+                    "",
+                    "--base-url",
+                    APPROVED_TEST_BASE_URL,
+                ])
+                .expect_err("reject empty --viewer");
+            assert_eq!(empty.kind(), clap::error::ErrorKind::InvalidValue);
+        }
     }
 
     #[test]
