@@ -83,7 +83,7 @@ const TRUSTED_CONTROL_PLANE_HOSTS: &[&str] = &[
 ];
 
 pub fn command() -> Command {
-    let about = "Manage apps through the BuilderLab Apps Platform. `bl apps get` shows who can open an app and links to Share & manage. `bl apps visibility` switches an app between your workspace and only you, and `bl apps community` shares it with a Buzz community.";
+    let about = "Manage apps through the BuilderLab Apps Platform. `bl apps get` shows who can open an app and links to Share & manage. `bl apps visibility` switches an app between your workspace and only you, and `bl apps community` shares it with a Buzz community. `bl apps comments` turns comments on or off for a static site you own.";
     Command::new("apps")
         .about("Manage apps through Apps Platform")
         .long_about(about)
@@ -596,6 +596,23 @@ pub fn command() -> Command {
                 ),
         ))
         .subcommand(
+            Command::new("comments")
+                .about("See or change whether a static site has comments turned on")
+                .long_about(
+                    "See or change whether visitors can comment on a static site you own. `get` \
+                     shows the current setting and its revision. `set --enabled true|false` \
+                     turns comments on or off. Only the site's owner can use these commands, and \
+                     only static sites support comments. Turning comments on also needs the \
+                     site to have a lifetime (see `bl apps expiration`); turning them off is \
+                     always allowed.",
+                )
+                .subcommand_required(true)
+                .arg_required_else_help(true)
+                .disable_help_subcommand(true)
+                .subcommand(comments_command("get"))
+                .subcommand(comments_command("set")),
+        )
+        .subcommand(
             Command::new("publishers")
                 .about("List, add, or remove an app's approved publishers")
                 .long_about(
@@ -704,6 +721,63 @@ fn app_get_command(name: &'static str) -> Command {
                 .value_name("HTTPS_PORTAL_ORIGIN")
                 .help("BuilderLab portal origin used to build the Share & manage link"),
         )
+}
+
+fn comments_command(action: &'static str) -> Command {
+    let command = Command::new(action)
+        .arg(
+            Arg::new("app-id")
+                .value_name("APP_ID")
+                .required(true)
+                .help("App identifier returned by `bl apps list` or `bl apps create`"),
+        )
+        .arg(
+            Arg::new("environment")
+                .long("environment")
+                .value_name("ENVIRONMENT")
+                .help("Optional Compose environment override"),
+        );
+    let command = if action == "get" {
+        command
+            .about("Show whether comments are on for a static site you own")
+            .long_about(
+                "Show whether comments are on for a static site you own, and the setting's \
+                 revision. A site that never had comments turned on reports off at revision 0. \
+                 Changes nothing. Add --json for the full response.",
+            )
+    } else {
+        command
+            .about("Turn comments on or off for a static site you own")
+            .long_about(
+                "Turn comments on (`--enabled true`) or off (`--enabled false`) for a static \
+                 site you own, and print the new setting. Each change carries the revision it \
+                 was based on, so two changes can't silently overwrite each other. Without \
+                 --expected-revision, the command reads the current revision first and uses it. \
+                 If the setting changed in between, or your --expected-revision is stale, \
+                 nothing is changed and you can run the command again. Turning comments on needs \
+                 the site to have a lifetime (see `bl apps expiration`); turning them off is \
+                 always allowed. Add --json for the full response.",
+            )
+            .arg(
+                Arg::new("enabled")
+                    .long("enabled")
+                    .value_name("BOOL")
+                    .required(true)
+                    .value_parser(["true", "false"])
+                    .help("`true` to turn comments on, `false` to turn them off"),
+            )
+            .arg(
+                Arg::new("expected-revision")
+                    .long("expected-revision")
+                    .value_name("REVISION")
+                    .value_parser(clap::value_parser!(u64).range(0..=9_007_199_254_740_990))
+                    .help(
+                        "Revision from `bl apps comments get` this change is based on (0 if \
+                         comments were never on); default: read the current revision first",
+                    ),
+            )
+    };
+    control_plane_args(command)
 }
 
 fn background_command(action: &'static str) -> Command {
@@ -1012,6 +1086,7 @@ fn dispatch(config: &SkillsConfig, matches: &ArgMatches) -> Result<()> {
             run_background(&config, background_matches)
         }
         Some(("visibility", visibility_matches)) => run_visibility(config, visibility_matches),
+        Some(("comments", comments_matches)) => run_comments(config, comments_matches),
         Some(("publishers", publishers_matches)) => run_publishers(config, publishers_matches),
         Some(("viewers", viewers_matches)) => run_viewers(config, viewers_matches),
         _ => anyhow::bail!("expected an apps subcommand"),
@@ -3458,6 +3533,158 @@ fn run_access_set(config: &SkillsConfig, matches: &ArgMatches) -> Result<()> {
     print_json(&response)
 }
 
+/// A static site's comments setting as the control plane reports it.
+struct CommentsSettings {
+    enabled: bool,
+    revision: u64,
+    updated_at: Option<String>,
+}
+
+fn run_comments(config: &SkillsConfig, matches: &ArgMatches) -> Result<()> {
+    let (action, action_matches) = matches
+        .subcommand()
+        .context("expected comments get or set")?;
+    let app_id = action_matches
+        .get_one::<String>("app-id")
+        .context("expected app id")?;
+    let environment = action_matches
+        .get_one::<String>("environment")
+        .map(String::as_str);
+    let (client, credential) = control_plane_context(config, action_matches)?;
+    let (response, requested) = match action {
+        "get" => {
+            let response = client
+                .get_comments(&credential, app_id, environment)
+                .map_err(comments_unsupported_failure)?;
+            (response, None)
+        }
+        "set" => {
+            let enabled = match action_matches
+                .get_one::<String>("enabled")
+                .map(String::as_str)
+                .context("expected --enabled")?
+            {
+                "true" => true,
+                "false" => false,
+                value => anyhow::bail!("unknown --enabled value {value:?}"),
+            };
+            let expected_revision = match action_matches.get_one::<u64>("expected-revision") {
+                Some(revision) => *revision,
+                None => {
+                    let current = client
+                        .get_comments(&credential, app_id, environment)
+                        .map_err(comments_unsupported_failure)?;
+                    comments_settings(&current)?.revision
+                }
+            };
+            let response = client
+                .set_comments(&credential, app_id, environment, enabled, expected_revision)
+                .map_err(comments_unsupported_failure)?;
+            (response, Some(enabled))
+        }
+        _ => anyhow::bail!("expected comments get or set"),
+    };
+    let settings = comments_settings(&response)?;
+    if requested.is_some_and(|enabled| enabled != settings.enabled) {
+        return Err(correlate_response_error(
+            anyhow::anyhow!(
+                "Apps Platform comments returned enabled={}; expected enabled={}",
+                settings.enabled,
+                !settings.enabled
+            ),
+            &response,
+        ));
+    }
+    if config.json {
+        return print_json(&response);
+    }
+    println!("{}", comments_text(app_id, &settings, requested.is_some()));
+    Ok(())
+}
+
+/// Reads `enabled`, `revision` and the optional `updated_at` from a comments response.
+fn comments_settings(response: &Value) -> Result<CommentsSettings> {
+    let enabled = response
+        .get("enabled")
+        .and_then(Value::as_bool)
+        .ok_or_else(|| {
+            correlate_response_error(
+                anyhow::anyhow!("Apps Platform comments response omitted a boolean enabled"),
+                response,
+            )
+        })?;
+    let revision = response
+        .get("revision")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| {
+            correlate_response_error(
+                anyhow::anyhow!("Apps Platform comments response omitted a numeric revision"),
+                response,
+            )
+        })?;
+    let updated_at = response
+        .get("updated_at")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    Ok(CommentsSettings {
+        enabled,
+        revision,
+        updated_at,
+    })
+}
+
+fn comments_text(app_id: &str, settings: &CommentsSettings, changed: bool) -> String {
+    let app = terminal_safe_text(app_id);
+    let state = if settings.enabled { "on" } else { "off" };
+    let mut text = if changed {
+        format!("Comments are now {state} for {app}")
+    } else {
+        format!("Comments for {app}: {state}")
+    };
+    text.push_str(&format!(" (revision {}", settings.revision));
+    match &settings.updated_at {
+        Some(updated_at) => {
+            text.push_str(&format!(", updated {})", terminal_safe_text(updated_at)))
+        }
+        None if settings.revision == 0 => text.push_str(", never turned on)"),
+        None => text.push(')'),
+    }
+    text
+}
+
+/// Compose registers the comments routes only where comments storage is set up,
+/// and answers an uncoded 404 elsewhere; app-level failures always carry a code.
+fn comments_unsupported_failure(error: anyhow::Error) -> anyhow::Error {
+    let is_unrouted = error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<CliFailure>())
+        .is_some_and(|failure| {
+            failure.code == "control_plane_request_failed"
+                && failure
+                    .details
+                    .as_ref()
+                    .and_then(|details| details.get("http_status"))
+                    .and_then(Value::as_u64)
+                    == Some(u64::from(StatusCode::NOT_FOUND.as_u16()))
+        });
+    if !is_unrouted {
+        return error;
+    }
+    let trace_id = failure_trace_id(&error).map(str::to_string);
+    let next_action = "Comments are only available where the installation enables them. Check \
+                       that this is the right environment with `bl apps contract`.";
+    let mut unsupported = CliFailure::new(
+        exit_codes::GENERAL,
+        "comments_unsupported",
+        format!(
+            "comments are not enabled on this Apps Platform installation, so nothing was \
+             changed\nnext_action: {next_action}"
+        ),
+    );
+    unsupported.next_action = Some(json!(next_action));
+    with_failure_trace_id(anyhow::Error::new(unsupported), trace_id.as_deref())
+}
+
 const WORKSPACE_VISIBILITY: &str = "organization";
 const PRIVATE_VISIBILITY: &str = "restricted";
 
@@ -4271,6 +4498,36 @@ impl ControlPlaneClient {
         Ok(url)
     }
 
+    fn get_comments(
+        &self,
+        credential: &ComposeSessionCredential,
+        app_id: &str,
+        environment: Option<&str>,
+    ) -> Result<Value> {
+        let query = comments_query(environment);
+        self.get_app_resource(credential, app_id, "comments", &query)
+    }
+
+    fn set_comments(
+        &self,
+        credential: &ComposeSessionCredential,
+        app_id: &str,
+        environment: Option<&str>,
+        enabled: bool,
+        expected_revision: u64,
+    ) -> Result<Value> {
+        let url = self.app_resource_url(app_id, "comments", &comments_query(environment))?;
+        let path = request_path(&url);
+        // The environment travels in the query; the handler rejects unknown body fields.
+        let body = json!({"enabled": enabled, "expected_revision": expected_revision});
+        self.authorized_json_request(credential, "PUT", &path, |authorization| {
+            self.standard_request(self.client.put(url.clone()), authorization)
+                .json(&body)
+                .build()
+                .context("build Apps Platform comments update request")
+        })
+    }
+
     fn renew_expiration(
         &self,
         credential: &ComposeSessionCredential,
@@ -4456,6 +4713,13 @@ impl ControlPlaneClient {
         }
         self.client.execute(request)
     }
+}
+
+/// The comments routes name the environment `env` and reject unknown body fields.
+fn comments_query(environment: Option<&str>) -> Vec<(&'static str, String)> {
+    environment
+        .map(|environment| vec![("env", environment.to_string())])
+        .unwrap_or_default()
 }
 
 fn request_path(url: &url::Url) -> String {
@@ -4856,6 +5120,55 @@ fn known_failure_explanation(
     })
 }
 
+/// Explains the stable error codes of the owner-only comments settings routes.
+/// Scoped to those routes because the codes are only defined there.
+fn comments_failure_explanation(
+    path: &str,
+    code: &str,
+    app_id: Option<&str>,
+) -> Option<(&'static str, Option<String>)> {
+    let route = path.split('?').next().unwrap_or(path);
+    if !route.ends_with("/comments") || app_id.is_none() {
+        return None;
+    }
+    let app = app_id.unwrap_or("<APP_ID>");
+    Some(match code {
+        "revision_conflict" => (
+            "This app's comments setting changed at the same time, or the revision this change was based on is out of date, so nothing was changed.",
+            Some(format!("Run `bl apps comments get {app}` to see the current setting, then run your change again.")),
+        ),
+        "static_lifecycle_required" => (
+            "Comments can only be turned on for a static site that has a lifetime, and this site isn't enrolled in one, so nothing was changed. Turning comments off is always allowed.",
+            Some(format!("Run `bl apps expiration {app}` to see the site's lifetime; `bl apps renew {app}` extends one that exists. This CLI can't enroll an existing site.")),
+        ),
+        "discussion_deleted" => (
+            "This site's comment discussion was deleted, so its comments setting can no longer be changed.",
+            Some(format!("Run `bl apps get {app}` to check the app's state.")),
+        ),
+        "unsupported_operation" => (
+            "Comments are only available for static sites.",
+            Some(format!("Run `bl apps get {app}` to check the app's runtime.")),
+        ),
+        "app_deleted" => (
+            "This app was deleted, so its comments setting can't be changed.",
+            None,
+        ),
+        "app_delete_pending" => (
+            "This app is being deleted, so its comments setting can't be changed.",
+            None,
+        ),
+        "route_conflict" => (
+            "The app changed while this request was running, so nothing was changed.",
+            Some(format!("Run `bl apps comments get {app}`, then run your change again.")),
+        ),
+        "comments_unavailable" => (
+            "Comments storage is unavailable right now, so nothing was changed.",
+            Some("Wait a minute, then run the same command again.".to_string()),
+        ),
+        _ => return None,
+    })
+}
+
 fn control_plane_http_failure(
     method: &str,
     path: &str,
@@ -4878,7 +5191,8 @@ fn control_plane_http_failure(
             access_recovery.map_or("control_plane_request_failed", |recovery| recovery.code)
         });
     let validation = manifest_validation_diagnostic(status, code, parsed.as_ref());
-    let known = known_failure_explanation(method, code, app_id_from_path(path));
+    let known = known_failure_explanation(method, code, app_id_from_path(path))
+        .or_else(|| comments_failure_explanation(path, code, app_id_from_path(path)));
     let code = terminal_safe_text(&credential.redact(code));
     let mut details = json!({"http_status": status.as_u16()});
     if !matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
@@ -14323,6 +14637,428 @@ mod tests {
             .unwrap()
             .iter()
             .any(|command| command["name"] == "visibility"));
+    }
+
+    fn run_comments_process(
+        credential: &str,
+        responses: Vec<ProcessResponse>,
+        args: &[&str],
+    ) -> (std::process::Output, Vec<ProcessRequest>) {
+        let auth_server = ProcessServer::start(vec![process_auth_response()]);
+        let control_plane = ProcessServer::start(responses);
+        let mut argv = vec!["apps", "comments"];
+        argv.extend_from_slice(args);
+        argv.extend(["--base-url", APPROVED_TEST_BASE_URL]);
+        let output = process_command(&auth_server, &control_plane, &argv, credential)
+            .output()
+            .expect("run comments process");
+        assert_process_auth(&auth_server.finish()[0], credential);
+        (output, control_plane.finish())
+    }
+
+    #[test]
+    fn bl_apps_comments_get_reports_the_setting() {
+        let credential = "apps-e2e-only.comments-get.session";
+        // Never enabled: revision 0, no updated_at.
+        let (output, requests) = run_comments_process(
+            credential,
+            vec![ProcessResponse::json(
+                json!({"enabled": false, "revision": 0}),
+            )],
+            &["get", "my-app"],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            process_stdout(&output),
+            "Comments for my-app: off (revision 0, never turned on)"
+        );
+        assert_eq!(requests.len(), 1);
+        assert_process_control_plane(
+            &requests[0],
+            "GET",
+            "/v1/agent/apps/my-app/comments",
+            credential,
+        );
+
+        let (output, requests) = run_comments_process(
+            credential,
+            vec![ProcessResponse::json(
+                json!({"enabled": true, "revision": 3, "updated_at": "2026-12-08T10:00:00Z"}),
+            )],
+            &["get", "my-app", "--environment", "staging/west"],
+        );
+        assert!(output.status.success());
+        assert_eq!(
+            process_stdout(&output),
+            "Comments for my-app: on (revision 3, updated 2026-12-08T10:00:00Z)"
+        );
+        assert_process_control_plane(
+            &requests[0],
+            "GET",
+            "/v1/agent/apps/my-app/comments?env=staging%2Fwest",
+            credential,
+        );
+    }
+
+    #[test]
+    fn bl_apps_comments_get_json_prints_the_response() {
+        let credential = "apps-e2e-only.comments-get-json.session";
+        let body = json!({"enabled": true, "revision": 3, "updated_at": "2026-12-08T10:00:00Z"});
+        let (output, _) = run_comments_process(
+            credential,
+            vec![ProcessResponse::json(body.clone())],
+            &["get", "my-app", "--json"],
+        );
+        assert!(output.status.success());
+        assert_eq!(
+            serde_json::from_str::<Value>(&process_stdout(&output)).unwrap(),
+            body
+        );
+    }
+
+    #[test]
+    fn bl_apps_comments_set_reads_the_revision_first_by_default() {
+        let credential = "apps-e2e-only.comments-set-implicit.session";
+        let (output, requests) = run_comments_process(
+            credential,
+            vec![
+                ProcessResponse::json(
+                    json!({"enabled": false, "revision": 4, "updated_at": "2026-12-01T00:00:00Z"}),
+                ),
+                ProcessResponse::json(
+                    json!({"enabled": true, "revision": 5, "updated_at": "2026-12-08T10:00:00Z"}),
+                ),
+            ],
+            &["set", "my-app", "--enabled", "true"],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            process_stdout(&output),
+            "Comments are now on for my-app (revision 5, updated 2026-12-08T10:00:00Z)"
+        );
+        assert_eq!(requests.len(), 2);
+        let path = "/v1/agent/apps/my-app/comments";
+        assert_process_control_plane(&requests[0], "GET", path, credential);
+        assert_process_control_plane(&requests[1], "PUT", path, credential);
+        assert_eq!(
+            requests[1].body,
+            json!({"enabled": true, "expected_revision": 4})
+        );
+    }
+
+    #[test]
+    fn bl_apps_comments_set_with_an_explicit_revision_skips_the_read() {
+        let credential = "apps-e2e-only.comments-set-explicit.session";
+        let updated =
+            json!({"enabled": false, "revision": 8, "updated_at": "2026-12-08T10:00:00Z"});
+        let (output, requests) = run_comments_process(
+            credential,
+            vec![ProcessResponse::json(updated.clone())],
+            &[
+                "set",
+                "my-app",
+                "--enabled",
+                "false",
+                "--expected-revision",
+                "7",
+                "--environment",
+                "staging/west",
+                "--json",
+            ],
+        );
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&process_stdout(&output)).unwrap(),
+            updated
+        );
+        assert_eq!(requests.len(), 1);
+        // The environment is a query parameter; the body takes no other fields.
+        assert_process_control_plane(
+            &requests[0],
+            "PUT",
+            "/v1/agent/apps/my-app/comments?env=staging%2Fwest",
+            credential,
+        );
+        assert_eq!(
+            requests[0].body,
+            json!({"enabled": false, "expected_revision": 7})
+        );
+    }
+
+    #[test]
+    fn bl_apps_comments_set_zero_revision_is_sent_not_defaulted() {
+        let credential = "apps-e2e-only.comments-set-zero.session";
+        let (output, requests) = run_comments_process(
+            credential,
+            vec![ProcessResponse::json(
+                json!({"enabled": false, "revision": 0}),
+            )],
+            &[
+                "set",
+                "my-app",
+                "--enabled",
+                "false",
+                "--expected-revision",
+                "0",
+            ],
+        );
+        assert!(output.status.success());
+        assert_eq!(
+            process_stdout(&output),
+            "Comments are now off for my-app (revision 0, never turned on)"
+        );
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].body,
+            json!({"enabled": false, "expected_revision": 0})
+        );
+    }
+
+    #[test]
+    fn bl_apps_comments_set_rejects_a_response_that_does_not_match_the_request() {
+        let (output, requests) = run_comments_process(
+            "apps-e2e-only.comments-mismatch.session",
+            vec![ProcessResponse::json(
+                json!({"enabled": false, "revision": 2}),
+            )],
+            &[
+                "set",
+                "my-app",
+                "--enabled",
+                "true",
+                "--expected-revision",
+                "1",
+            ],
+        );
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("expected enabled=true"));
+        assert_eq!(requests.len(), 1);
+    }
+
+    #[test]
+    fn bl_apps_comments_conflicts_explain_what_to_do_and_never_retry() {
+        let conflict = |code: &str| {
+            ProcessResponse::json_status(
+                409,
+                json!({"ok": false, "error": {"code": code, "message": "server detail"}}),
+            )
+        };
+        let credential = "apps-e2e-only.comments-conflict.session";
+
+        // A stale explicit revision.
+        let (output, requests) = run_comments_process(
+            credential,
+            vec![conflict("revision_conflict")],
+            &[
+                "set",
+                "my-app",
+                "--enabled",
+                "true",
+                "--expected-revision",
+                "2",
+            ],
+        );
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("revision_conflict"), "{stderr}");
+        assert!(stderr.contains("changed at the same time"), "{stderr}");
+        assert!(stderr.contains("bl apps comments get my-app"), "{stderr}");
+        assert!(!stderr.contains("server detail"), "{stderr}");
+        assert_eq!(requests.len(), 1);
+
+        // A concurrent change after the implicit read: two requests, no retry.
+        let (output, requests) = run_comments_process(
+            credential,
+            vec![
+                ProcessResponse::json(json!({"enabled": false, "revision": 1})),
+                conflict("revision_conflict"),
+            ],
+            &["set", "my-app", "--enabled", "true"],
+        );
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("changed at the same time"));
+        assert_eq!(requests.len(), 2);
+
+        let (output, _) = run_comments_process(
+            credential,
+            vec![conflict("static_lifecycle_required")],
+            &[
+                "set",
+                "my-app",
+                "--enabled",
+                "true",
+                "--expected-revision",
+                "0",
+            ],
+        );
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("static_lifecycle_required"), "{stderr}");
+        assert!(stderr.contains("has a lifetime"), "{stderr}");
+        assert!(stderr.contains("bl apps expiration my-app"), "{stderr}");
+        assert!(stderr.contains("bl apps renew my-app"), "{stderr}");
+
+        let (output, _) = run_comments_process(
+            credential,
+            vec![conflict("discussion_deleted")],
+            &[
+                "set",
+                "my-app",
+                "--enabled",
+                "true",
+                "--expected-revision",
+                "1",
+            ],
+        );
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("discussion_deleted"), "{stderr}");
+        assert!(stderr.contains("was deleted"), "{stderr}");
+    }
+
+    #[test]
+    fn bl_apps_comments_other_failures_are_mapped() {
+        let credential = "apps-e2e-only.comments-failures.session";
+        for (status, code, expected) in [
+            (
+                400,
+                "unsupported_operation",
+                "only available for static sites",
+            ),
+            (409, "app_delete_pending", "being deleted"),
+            (409, "access_policy_update_in_progress", "Another change"),
+            (503, "comments_unavailable", "unavailable right now"),
+        ] {
+            let (output, _) = run_comments_process(
+                credential,
+                vec![ProcessResponse::json_status(
+                    status,
+                    json!({"ok": false, "error": {"code": code, "message": "server detail"}}),
+                )],
+                &["get", "my-app"],
+            );
+            assert!(!output.status.success(), "{code}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(code), "{stderr}");
+            assert!(stderr.contains(expected), "{code}: {stderr}");
+        }
+
+        // A nonowner is denied; the denial is passed through.
+        let (output, _) = run_comments_process(
+            credential,
+            vec![ProcessResponse::json_status(
+                403,
+                json!({"ok": false, "error": {"code": "owner_required", "message": "x"}}),
+            )],
+            &[
+                "set",
+                "my-app",
+                "--enabled",
+                "false",
+                "--expected-revision",
+                "0",
+            ],
+        );
+        assert_eq!(output.status.code(), Some(4));
+        assert!(String::from_utf8_lossy(&output.stderr).contains("Only the app's owner"));
+
+        // An uncoded 404 means the routes are not registered in this installation.
+        let (output, _) = run_comments_process(
+            credential,
+            vec![ProcessResponse::raw(404, "404 page not found")],
+            &["get", "my-app"],
+        );
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("comments are not enabled"), "{stderr}");
+    }
+
+    #[test]
+    fn comments_commands_are_listed_and_validate_arguments_before_any_request() {
+        let help = |path: &[&str]| {
+            let mut command = command();
+            for name in path {
+                command = command.find_subcommand(name).unwrap().clone();
+            }
+            command.render_long_help().to_string()
+        };
+        assert!(help(&[]).contains("\n  comments"), "{}", help(&[]));
+        let comments = help(&["comments"]);
+        assert!(
+            comments.contains("get") && comments.contains("set"),
+            "{comments}"
+        );
+        let set = help(&["comments", "set"]);
+        for expected in [
+            "--enabled <BOOL>",
+            "--expected-revision <REVISION>",
+            "--base-url",
+            "--environment",
+        ] {
+            assert!(set.contains(expected), "{expected}: {set}");
+        }
+        let described = describe_commands();
+        assert!(described["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|command| command["name"] == "comments"));
+
+        let parse = |args: &[&str]| {
+            let mut argv = vec!["apps", "comments"];
+            argv.extend_from_slice(args);
+            argv.extend(["--base-url", APPROVED_TEST_BASE_URL]);
+            command().try_get_matches_from(argv)
+        };
+        assert!(parse(&["set", "app"]).is_err(), "--enabled is required");
+        assert!(parse(&["set", "app", "--enabled", "maybe"]).is_err());
+        assert!(parse(&[
+            "set",
+            "app",
+            "--enabled",
+            "true",
+            "--expected-revision",
+            "-1"
+        ])
+        .is_err());
+        assert!(parse(&["get", "app", "--enabled", "true"]).is_err());
+        assert!(parse(&["set", "app", "--enabled", "true"]).is_ok());
+    }
+
+    #[test]
+    fn comments_commands_use_the_approved_host_check() {
+        for host in [
+            "https://compose-ctrl.block.builderlabstaging.xyz",
+            "https://compose-ctrl.block.builderlab.xyz",
+        ] {
+            assert!(
+                ControlPlaneClient::new(host, "0.2.0", Style::new(false, false, false)).is_ok(),
+                "{host}"
+            );
+        }
+        let error = ControlPlaneClient::new(
+            "https://evil.example.com",
+            "0.2.0",
+            Style::new(false, false, false),
+        )
+        .err()
+        .expect("unapproved host is refused");
+        assert!(
+            error.to_string().contains("approved BuilderLab ingress"),
+            "{error:#}"
+        );
     }
 
     #[test]

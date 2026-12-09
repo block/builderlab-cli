@@ -420,6 +420,31 @@ recipient browser acceptance. `get` performs no sharing, session switch, or depl
 If policy inspection is unavailable, the audience is reported as unknown.
 Portal deep links require the matching portal and Kgoose workspace-selection changes.
 
+### Comments on static sites
+
+The owner of a static site can turn visitor comments on or off, and see the current
+setting:
+
+```sh
+bl apps comments get APP_ID
+bl apps comments set APP_ID --enabled true
+bl apps comments set APP_ID --enabled false [--expected-revision REVISION]
+```
+
+`get` shows whether comments are on, the setting's `revision` and, once it has been
+changed, `updated_at`. A site that never had comments turned on is off at revision 0.
+Every change carries the revision it is based on. Without `--expected-revision`, `set`
+reads the current revision first and uses it; pass `--expected-revision` (from `get`) to
+make the change only if nobody else changed it since you looked. If the setting changed
+in between, the command reports `revision_conflict`, changes nothing and does not retry:
+run `get` and then the change again. Turning comments on also needs the site to have a
+lifetime. Without one it reports `static_lifecycle_required`; `bl apps expiration APP_ID`
+shows the lifetime and this CLI cannot enroll an existing site. Turning comments off is
+always allowed. Only the owner can use these commands, only static sites support
+comments, and a site that is deleted, being deleted, or has an access change in progress
+is refused. Add `--environment ENVIRONMENT` to override the environment and `--json` for
+the control-plane response (`enabled`, `revision`, and `updated_at` when present).
+
 ### Background tool calls
 
 An app you own can use your read-only tools (for example Jira or Slack reads) when
