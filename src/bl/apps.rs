@@ -5116,8 +5116,37 @@ fn known_failure_explanation(
             "There's no app with that ID that you can manage here.",
             Some("Check the app ID with `bl apps list`.".to_string()),
         ),
+        // Compose collapses its people-lookup outcomes into these two codes and
+        // explains the cause only in error.message, which bl never shows.
+        "target_ineligible" => (
+            "That person can't be added to this app, so nothing was changed. A Buzz key may have a typo or belong to no one in this app's workspace, or the person may need to sign in to Builder Lab again.",
+            Some("Check the identity, or ask the person to sign in to Builder Lab with their Buzz account, then try again.".to_string()),
+        ),
+        "people_lookup_unavailable" => (
+            "Apps Platform couldn't look up that Buzz key, so nothing was changed. The lookup may be down, or this environment may not support adding people by Buzz key.",
+            Some("Wait a minute and try again, or add the person by their Apps Platform user subject.".to_string()),
+        ),
         _ => return None,
     })
+}
+
+/// Explains `invalid_viewer` on the single-viewer routes. Deploys and the
+/// full-list access route use the same code for other mistakes, so the advice
+/// here is scoped to `bl apps viewers`.
+fn viewers_failure_explanation(
+    path: &str,
+    code: &str,
+    app_id: Option<&str>,
+) -> Option<(&'static str, Option<String>)> {
+    let route = path.split('?').next().unwrap_or(path);
+    if code != "invalid_viewer" || !route.ends_with("/viewers") || app_id.is_none() {
+        return None;
+    }
+    let app = app_id.unwrap_or("<APP_ID>");
+    Some((
+        "That viewer couldn't be used, so nothing was changed. An app has at most 256 viewers, and removal needs the stored subject rather than a Buzz key.",
+        Some(format!("Name a person by their Apps Platform user subject or Buzz key (an npub or the 64-character lowercase hex pubkey). To remove someone, use their subject from `viewers` in `bl apps access get {app}`.")),
+    ))
 }
 
 /// Explains the stable error codes of the owner-only comments settings routes.
@@ -5192,7 +5221,8 @@ fn control_plane_http_failure(
         });
     let validation = manifest_validation_diagnostic(status, code, parsed.as_ref());
     let known = known_failure_explanation(method, code, app_id_from_path(path))
-        .or_else(|| comments_failure_explanation(path, code, app_id_from_path(path)));
+        .or_else(|| comments_failure_explanation(path, code, app_id_from_path(path)))
+        .or_else(|| viewers_failure_explanation(path, code, app_id_from_path(path)));
     let code = terminal_safe_text(&credential.redact(code));
     let mut details = json!({"http_status": status.as_u16()});
     if !matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
@@ -11556,6 +11586,38 @@ mod tests {
                 "Only the app's owner, signed in to the app's workspace",
                 "If you own the app, run `bl workspace switch`",
             ),
+            (
+                "POST",
+                "/v1/agent/apps/example/viewers",
+                400,
+                "target_ineligible",
+                "That person can't be added to this app",
+                "Check the identity, or ask the person to sign in",
+            ),
+            (
+                "POST",
+                "/v1/agent/apps/example/publishers",
+                400,
+                "target_ineligible",
+                "That person can't be added to this app",
+                "Check the identity, or ask the person to sign in",
+            ),
+            (
+                "POST",
+                "/v1/agent/apps/example/viewers",
+                503,
+                "people_lookup_unavailable",
+                "couldn't look up that Buzz key, so nothing was changed",
+                "Wait a minute and try again, or add the person by their Apps Platform user subject.",
+            ),
+            (
+                "DELETE",
+                "/v1/agent/apps/example/viewers",
+                400,
+                "invalid_viewer",
+                "removal needs the stored subject rather than a Buzz key",
+                "Name a person by their Apps Platform user subject or Buzz key",
+            ),
         ] {
             let error = control_plane_http_failure(
                 method,
@@ -11579,6 +11641,33 @@ mod tests {
                 "{code}"
             );
             assert!(!payload.to_string().contains("private provider"));
+        }
+    }
+
+    #[test]
+    fn invalid_viewer_is_explained_only_on_the_single_viewer_routes() {
+        for (path, explained) in [
+            ("/v1/agent/apps/example/viewers", true),
+            ("/v1/agent/apps/example/viewers?environment=staging", true),
+            ("/v1/agent/apps/example/access", false),
+            ("/v1/agent/apps/example/deploy", false),
+        ] {
+            let error = control_plane_http_failure(
+                "POST",
+                path,
+                StatusCode::BAD_REQUEST,
+                &json!({"error": {"code": "invalid_viewer", "message": "private provider diagnostics"}})
+                    .to_string(),
+                &test_credential("credential-secret"),
+            );
+            let (_, payload) = failure_info(&error);
+            let message = payload["error"]["message"].as_str().expect("message");
+            assert_eq!(
+                message.contains("bl apps access get example"),
+                explained,
+                "{path}: {message}"
+            );
+            assert!(!message.contains("private provider"), "{path}");
         }
     }
 
