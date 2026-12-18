@@ -195,8 +195,8 @@ pub fn command() -> Command {
                     Arg::new("persistence")
                         .long("persistence")
                         .value_name("MODE")
-                        .value_parser(["none", "sqlite", "mysql"])
-                        .help("Requested persistence mode (mysql requires --runtime-profile process or fetch-js)"),
+                        .value_parser(clap::builder::NonEmptyStringValueParser::new())
+                        .help("Persistence mode advertised by the control-plane contract's capabilities.persistence.supported (see `bl apps contract`); mysql requires --runtime-profile process or fetch-js"),
                 )
                 .arg(
                     Arg::new("private")
@@ -222,8 +222,8 @@ pub fn command() -> Command {
                 .arg(Arg::new("runtime-profile").long("runtime-profile").value_name("PROFILE")
                     .help("Requested runtime profile; existing apps retain their deployed profile"))
                 .arg(Arg::new("persistence").long("persistence").value_name("MODE")
-                    .value_parser(["none", "sqlite", "mysql"])
-                    .help("Requested persistence mode; database engine migration is unsupported")),
+                    .value_parser(clap::builder::NonEmptyStringValueParser::new())
+                    .help("Persistence mode advertised by the control-plane contract (see `bl apps contract`); an app keeps a mode it already uses; database engine migration is unsupported")),
         ))
         .subcommand(control_plane_args(
             Command::new("deploy")
@@ -7910,6 +7910,53 @@ mod tests {
                     "no retries or sqlite fallback"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn bl_apps_create_leaves_persistence_admission_to_the_server() {
+        for persistence in ["sqlite", "future-mode"] {
+            let auth_server = ProcessServer::start(vec![process_auth_response()]);
+            let control_plane = ProcessServer::start(vec![ProcessResponse::json_status(
+                400,
+                json!({
+                    "ok": false,
+                    "error": {"code": "unsupported_persistence", "message": "not offered"},
+                    "next_action": "Use a persistence mode listed in runtime_info.capabilities.persistence.supported of /v1/agent/contract."
+                }),
+            )]);
+            let output = process_command(
+                &auth_server,
+                &control_plane,
+                &[
+                    "apps",
+                    "create",
+                    "--app-id",
+                    "merchant-lookup",
+                    "--runtime-profile",
+                    "fetch-js",
+                    "--persistence",
+                    persistence,
+                    "--base-url",
+                    APPROVED_TEST_BASE_URL,
+                    "--json",
+                ],
+                "apps-e2e-only.persistence-admission",
+            )
+            .output()
+            .unwrap();
+            assert!(!output.status.success());
+            let error = process_error(&output);
+            assert_eq!(error["error"]["code"], "unsupported_persistence");
+            assert!(error["next_action"]
+                .as_str()
+                .unwrap()
+                .contains("capabilities.persistence.supported"));
+            auth_server.finish();
+            let requests = control_plane.finish();
+            assert_eq!(requests.len(), 1, "only the plan request is sent");
+            assert_eq!(requests[0].path, APPS_PLAN_PATH);
+            assert_eq!(requests[0].body["persistence"], persistence);
         }
     }
 
