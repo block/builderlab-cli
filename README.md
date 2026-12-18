@@ -125,8 +125,8 @@ The client preserves server availability errors; it does not fall back to SQLite
 `--persistence` takes a mode the selected contract lists in
 `runtime_info.capabilities.persistence.supported` (see `bl apps contract`). The
 client does not keep its own list: the server's plan accepts or refuses the
-value, and a mode under `existing_apps_only` is accepted only for an app that
-already uses it.
+value. An existing app keeps the mode it already uses, even one the contract no
+longer lists; leave `--persistence` out to keep it.
 
 For an existing app, inspect it first. To resume failed initialization or
 enable MySQL on a compatible stateless server app, use its existing runtime:
